@@ -126,6 +126,37 @@ impl Top {
 
 `Top::new` 和 `.spawn()` 在配置阶段决定实例及其连线。运行时，`Mac` 和 `Threshold` 分别推进自己的 `next`。下游通过 `recv` 取值，上游通过 `send` 提供值。把 `proc` 看成逻辑模块有助于划分这些职责。生成 RTL 时，**一个 Block IR 对应一个 Verilog 模块**，实际模块层次可以查看综合前的 Block IR 或生成的 RTL。
 
+#### 父 `proc` 保存一个子 `proc` 的输出，再转发给另一个
+
+我接着想知道，父 `proc` 能否先存下子 `proc` A 的输出，下一轮再计算并交给 B。这里用同一个只转发数据的 `Relay` 定义创建 A 和 B 两个实例。父 `proc` 保留第一条通道的接收端 `from_a` 和第二条通道的发送端 `to_b`，并用 `saved` 保存上一轮收到的值。
+
+```dslx
+proc Parent {
+    from_a: chan<u32> in,
+    to_b: chan<u32> out,
+    saved: u32,
+}
+
+impl Parent {
+    fn new(input: chan<u32> in, output: chan<u32> out) -> Self {
+        let (a_tx, from_a) = chan<u32, u32:0>("a_to_parent");
+        let (to_b, b_rx) = chan<u32, u32:0>("parent_to_b");
+        Relay::new(input, a_tx).spawn();  // A
+        Relay::new(b_rx, output).spawn(); // B
+        Self { from_a, to_b, saved: u32:0 }
+    }
+
+    fn next(self) {
+        let (tok, incoming) = recv(join(), self.from_a);
+        let previous = read(self.saved);
+        send(tok, self.to_b, previous + u32:1);
+        write(self.saved, incoming);
+    }
+}
+```
+
+按逻辑轮手算，A 依次发来 `7`、`11` 时，父 `proc` 先发出 `0 + 1 = 1` 并存下 `7`，再发出 `7 + 1 = 8` 并存下 `11`。`write` 把收到的值交给下一轮的 `read`，`tok` 则让每轮的 `send` 等本轮 `recv` 完成。因此第三次发送还要等下一笔输入。如果希望本轮收到的值直接参与本轮发送，就让 `send` 使用 `incoming + u32:1`。
+
 ### 4. 按逻辑轮检查输出
 
 假设两路输入依次提供 `(2, 3)`、`(4, 5)` 和 `(1, 7)`，下面是手算的预期结果。最后一列表示下游最终收到对应累计值时的输出。
