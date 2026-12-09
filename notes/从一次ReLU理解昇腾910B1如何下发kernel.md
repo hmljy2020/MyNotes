@@ -40,6 +40,8 @@ rtMemcpy(output.data(), sizeof(output), args[1], sizeof(output), RT_MEMCPY_DEVIC
 
 我把时间停在 `rtKernelLaunch` 的前一行，就能看清这一点。Host 可以已经在向卡上拷贝数据，设备代码也可能已经就位，但调度器还没有收到**这一次 ReLU** 的执行任务。整张卡此时可以处理传输、执行其他已提交的任务，也可能有计算核空闲。提交之后，还要等任务被调度到 AIV，核才会从指定入口取指。Host 从 launch 调用返回、设备开始执行、设备执行完毕，是三个不同的时刻。
 
+后来我在 910B1 真卡的设备日志里看到了另一个同时运行的角色。设备 Linux 把通信服务绑定到逻辑 `CPU0`，还启用了由 Ctrl CPU 处理驱动队列消息的功能。这样就能分别回答「谁在运行设备服务」和「谁从 ReLU 入口取指」。前者有设备日志为证，后者有 AIV 仿真记录为证。这次普通 launch 是否经过 Ctrl CPU 仍待核实。[910B1 的 Ctrl CPU 运行什么，怎样确认它的型号](昇腾910B1的Ctrl-CPU运行什么与如何确认核型号.md)
+
 ### 5. Runtime 往下调谁？驱动跑在哪里？CPU 怎么通知卡？
 
 顺着函数调用再往下，Host 上还有两层驱动软件。用户态的 `libascend_hal.so` 给 runtime 提供队列和内存拷贝接口。本机 Linux 显示，绑定加速卡 PCI 端点的驱动名为 `devdrv_device_driver`，提供它的内核模块叫 `drv_pcie_host`。用户态库和 Linux 内核模块都由 Host CPU 执行。我原先还问过，驱动能不能理解为“设备的操作系统”。看执行位置就清楚了：这里的驱动属于 Host 侧软件，负责让 Host 访问卡；设备侧操作系统或固件运行在设备自己的处理器上。[昇腾驱动源码](https://gitcode.com/cann/driver)
